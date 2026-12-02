@@ -343,6 +343,20 @@ bool MAGSAC<DatumType, ModelEstimator>::run(
 		// TODO
 	}
 	
+	// The inlier number of the best score is the count of the model before its
+	// refinement: the bar that later models had to reach. Return the count of the
+	// refined model instead, with the same thresholds.
+	if (so_far_the_best_score.score > 0)
+	{
+		so_far_the_best_score.inlier_number = 0;
+		for (size_t point_idx = 0; point_idx < point_number; ++point_idx)
+		{
+			const double residual = estimator_.residual(points_.row(point_idx), so_far_the_best_model);
+			if (maximum_threshold > residual && residual < interrupting_threshold)
+				++so_far_the_best_score.inlier_number;
+		}
+	}
+
 	obtained_model_ = so_far_the_best_model;
 	iteration_number_ = iteration;
 	model_score_ = so_far_the_best_score;
