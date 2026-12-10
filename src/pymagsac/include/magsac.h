@@ -17,6 +17,29 @@
 
 #include <gflags/gflags.h>
 
+namespace magsac
+{
+	// The probability that a minimal sample is all inliers: sample_size_ distinct points
+	// drawn at random among point_number_ points, of which inlier_number_ are inliers.
+	// It is prod_{i < sample_size_} (inlier_number_ - i) / (point_number_ - i), and 0 if
+	// inlier_number_ < sample_size_. The samples are drawn without replacement, so this is
+	// smaller than (inlier_number_ / point_number_)^sample_size_, which holds for a sample
+	// drawn with replacement and stops too early when there are few points (Schönberger,
+	// Larsson and Pollefeys, "Fixing the RANSAC Stopping Criterion", arXiv:2503.07829, 2025).
+	inline double allInlierSampleProbability(
+		const size_t inlier_number_,
+		const size_t point_number_,
+		const size_t sample_size_)
+	{
+		if (inlier_number_ < sample_size_)
+			return 0.0;
+		double probability = 1.0;
+		for (size_t i = 0; i < sample_size_; ++i)
+			probability *= static_cast<double>(inlier_number_ - i) / static_cast<double>(point_number_ - i);
+		return probability;
+	}
+}
+
 template <class DatumType, class ModelEstimator>
 class MAGSAC  
 {
@@ -617,7 +640,7 @@ bool MAGSAC<DatumType, ModelEstimator>::sigmaConsensus(
 
 	bool is_model_updated = false;
 	double best_score = 0,
-		best_marginalized_iteration_number;
+		best_marginalized_iteration_number = -1;
 	
 	for (auto &sigma_model : sigma_models)
 	{
@@ -646,7 +669,10 @@ bool MAGSAC<DatumType, ModelEstimator>::sigmaConsensus(
 		}
 	}
 
-	if (best_marginalized_iteration_number < 0 || std::isnan(best_marginalized_iteration_number))
+	// Check the range before converting to int (converting a larger value is undefined).
+	// Written as !(in range) so that NaN, for which every comparison is false, is caught too.
+	if (!(best_marginalized_iteration_number >= 0 &&
+		  best_marginalized_iteration_number < std::numeric_limits<int>::max()))
 		last_iteration_number = std::numeric_limits<int>::max();
 	else
 		last_iteration_number = static_cast<int>(round(best_marginalized_iteration_number));
@@ -936,8 +962,12 @@ bool MAGSAC<DatumType, ModelEstimator>::sigmaConsensusPlusPlus(
 			best_score_.score); // The score of the previous so-far-the-best model
 			
 		// Update the iteration number
-		last_iteration_number =
-			log_confidence / log(1.0 - std::pow(static_cast<double>(score_.inlier_number) / point_number, sample_size));
+		const double iteration_number =
+			log_confidence / log(1.0 - magsac::allInlierSampleProbability(score_.inlier_number, point_number, sample_size));
+		// Check the range before converting to int, as in sigmaConsensus: the value can
+		// exceed INT_MAX, and is -inf when the model has fewer inliers than the sample size.
+		last_iteration_number = iteration_number >= 0 && iteration_number < std::numeric_limits<int>::max() ?
+			static_cast<int>(iteration_number) : std::numeric_limits<int>::max();
 		return true;
 	}
 	return false;
@@ -1124,7 +1154,8 @@ void MAGSAC<DatumType, ModelEstimator>::getModelQuality(
 	for (auto i = 0; i < partition_number; ++i)
 	{
 		score_ += probabilities[i];
-		marginalized_iteration_number_ += log_confidence / log(1.0 - std::pow(inliers[i] / point_number, sample_size));
+		marginalized_iteration_number_ += log_confidence /
+			log(1.0 - magsac::allInlierSampleProbability(static_cast<size_t>(inliers[i]), point_number, sample_size));
 	}
 	marginalized_iteration_number_ = marginalized_iteration_number_ / partition_number;
 }
